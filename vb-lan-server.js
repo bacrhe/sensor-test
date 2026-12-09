@@ -4,9 +4,13 @@
    Потім на телефонах (у тій самій Wi-Fi) відкрити адресу, яку виведе сервер.
      • Гравцям (потрібні сенсори) — HTTPS-адресу: https://192.168.x.x:8443/  — браузер попередить про сертифікат
        («Додатково» → «Перейти»): він самопідписаний, це нормально для локальної гри.
-     • Спостерігачам сенсори не потрібні — підійде і http://192.168.x.x:8080/
+     • Спостерігачам сенсори не потрібні — підійде і http://192.168.x.x:8080/ (але ГОВОРИТИ в голосі гри — лише з https-адреси: мікрофон браузер дає тільки на https)
    Без залежностей: роздає HTML, тримає спільний стан (як Firebase: шляхи → значення), розсилає зміни через SSE,
-   приймає операції POST /vb-lan/op, виконує onDisconnect при розриві з'єднання. Інтернет не потрібен. */
+   приймає операції POST /vb-lan/op, виконує onDisconnect при розриві з'єднання. Інтернет не потрібен.
+   (11-29a) СПІЛЬНИЙ ТІК для інструментів і мовної моделі (телефон бійця пише один кадр на тік у blade/<кімната>/tick/<id>):
+     GET /vb-lan/tick[?room=R[&id=I]]          — останній кадр (усіх кімнат / кімнати / гравця)
+     GET /vb-lan/tick/history?room=R[&id=I]&n=200 — останні кадри (до 1200 на гравця ≈ хвилина на 20 Гц)
+     GET /vb-lan/tick/stream[?room=R]           — потік кадрів (SSE), щойно телефон їх надіслав */
 const http=require('http'), https=require('https'), fs=require('fs'), path=require('path'), os=require('os');
 const FILE=path.resolve(process.argv[2]||path.join(__dirname,'vessel-blade-3d.html'));
 const PORT=+(process.argv[3]||process.env.PORT||8080);
@@ -15,6 +19,9 @@ const EMB_KEY="-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw
 const EMB_CERT="-----BEGIN CERTIFICATE-----\nMIIDMzCCAhugAwIBAgIUJHPm60RFAEHDrfchh2LS6hozGl4wDQYJKoZIhvcNAQEL\nBQAwGzEZMBcGA1UEAwwQdmVzc2VsLWJsYWRlLWxhbjAeFw0yNjEwMDYxMjI4Mjla\nFw0zNjEwMDMxMjI4MjlaMBsxGTAXBgNVBAMMEHZlc3NlbC1ibGFkZS1sYW4wggEi\nMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQC9KdLFMaMFFdSDmmzlWA9gRzqe\nDe/pDGzMVXpUPAGwyKf4/kMRB32OCKtHdW8DnF8aUNFuyaGL9q/xJrDJIzHQZnCP\nXNqAgvkuyCnw97WGQL1QmDHYKhzCXnTkZ5xIsIiEGUO1f61Nq23BodpMwAk0lleI\ndMP7CyMvDL37y6ifveTVEoc4TyFscrYVvKOpR9uBvz6/Y3EOnOCjZX+LV1grQNfY\ngAfr73hdCDswwcBr1HvuLOWIyC2VFAHxrW1ZU3JPD5URvu5zn6vNolVD3KnqftrB\nyw9KmSFhgDrtgR96S5XqOIJl449PPMl+u5BndfINAwxS5MpN2/3Za1QoTTE7AgMB\nAAGjbzBtMB0GA1UdDgQWBBTYEGZDWcWG9yvWf7aTYK+BqkwpGzAfBgNVHSMEGDAW\ngBTYEGZDWcWG9yvWf7aTYK+BqkwpGzAPBgNVHRMBAf8EBTADAQH/MBoGA1UdEQQT\nMBGCCWxvY2FsaG9zdIcEfwAAATANBgkqhkiG9w0BAQsFAAOCAQEAcUNiMGImb1qi\ndmroFDNH0DrKSznzryrZ1lNbEW8oVkZ6iqX4b3aqKjz6jqnpnR2gR33Qr9lSswa2\nBrkUQZ7HYQvjqVLCLzjVj4QdRfVO7y4PnfS+8maMPLARSDjz3tXSSA6IDgz7hscz\nJuHFLpAOX0ZRa+ws3bjk7dUw6Jn2odSVHfOspUIE9pnXfhy4lURO6zmUZc6aDbTy\nPJtVhhEhkX4kcPsM5NJE2xI1iKFBWx5g8DjHr3ajtesmWWfXPvtlj7BQXv9jr2DA\nhc0fAsyttQK/7Q6R8ZdPeNmEEcn6zn20UjbMPDQ30bprmO/wSEJZnLGslrWwJfmg\nMTR56gzwEg==\n-----END CERTIFICATE-----\n";   // самопідписаний сертифікат лише для локальної гри (браузер попередить — це очікувано)
 let store={};
 const clients=new Map();   // cid → {res, onDisc:[{path,action,val}]}
+const tickHist=new Map(), tickSubs=new Set(); const TICK_RE=/^blade\/([^/]+)\/tick\/([^/]+)$/; const TICK_MAX=1200;   // (11-29a) спільний тік: історія й потік
+function tickSeen(p, v){ const m=TICK_RE.exec(p); if(!m || v==null) return; const k=m[1]+'/'+m[2]; let L=tickHist.get(k); if(!L){ L=[]; tickHist.set(k,L); } L.push(v); if(L.length>TICK_MAX) L.splice(0, L.length-TICK_MAX);
+  const msg='data: '+JSON.stringify({room:m[1], id:m[2], tick:v})+'\n\n'; for(const c of tickSubs){ if(c.room && c.room!==m[1]) continue; try{ c.res.write(msg); }catch(e){} } }
 let nextCid=1;
 const getAt=(p)=>{ if(!p) return store; let o=store; for(const k of p.split('/')){ if(!k) continue; if(o==null||typeof o!=='object') return null; o=o[k]; } return o==null?null:o; };
 const setAt=(p,v)=>{ const ks=p.split('/').filter(Boolean); if(!ks.length){ store=(v&&typeof v==='object')?v:{}; return; }
@@ -26,7 +33,7 @@ function broadcast(p){ const msg='data: '+JSON.stringify({path:p,val:getAt(p)})+
 function applyOp(cid, m){
   const c=clients.get(cid); const p=String(m.path||'').replace(/^\/+|\/+$/g,'');
   switch(m.op){
-    case 'set': setAt(p, m.val); broadcast(p); break;
+    case 'set': setAt(p, m.val); broadcast(p); try{ tickSeen(p, m.val); }catch(e){} break;
     case 'update': { const cur=getAt(p); const base=(cur&&typeof cur==='object')?cur:{}; const nv=Object.assign({}, base); for(const k in (m.val||{})){ if(m.val[k]==null) delete nv[k]; else nv[k]=m.val[k]; } setAt(p, nv); broadcast(p); break; }
     case 'remove': setAt(p, null); broadcast(p); break;
     case 'ondisc': if(c) c.onDisc.push({path:p, action:m.action||'remove', val:m.val}); break;
@@ -57,6 +64,11 @@ function handler(req,res){
       catch(e){ res.writeHead(400); res.end(String(e.message)); } });
     return;
   }
+  if(u.pathname==='/vb-lan/tick' || u.pathname==='/vb-lan/tick/history'){ const room=u.searchParams.get('room'), id=u.searchParams.get('id'); const J=(o)=>{ res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}); res.end(JSON.stringify(o)); };
+    if(u.pathname==='/vb-lan/tick'){ const b=(store.blade||{}); if(room){ const t=((b[room]||{}).tick)||{}; J(id?(t[id]||null):t); } else { const out={}; for(const r in b){ if(b[r] && b[r].tick) out[r]=b[r].tick; } J(out); } return; }
+    const n=Math.max(1,Math.min(TICK_MAX, +(u.searchParams.get('n')||200))); const out={}; for(const [k,L] of tickHist){ const [r,i]=k.split('/'); if(room && r!==room) continue; if(id && i!==id) continue; out[k]=L.slice(-n); } J(out); return; }
+  if(u.pathname==='/vb-lan/tick/stream'){ res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Accel-Buffering':'no'}); const c={res, room:u.searchParams.get('room')||''}; tickSubs.add(c); res.write(': тік — кадри гри, щойно їх надіслано\n\n');
+    const ka=setInterval(()=>{ try{ res.write(': ping\n\n'); }catch(e){} }, 15000); req.on('close',()=>{ clearInterval(ka); tickSubs.delete(c); }); return; }
   if(u.pathname==='/vb-lan/state'){ res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify(store)); return; }
   // статика: гра + усе поруч із нею (audio/…)
   const dir=path.dirname(FILE);
@@ -73,7 +85,7 @@ srv.listen(PORT,'0.0.0.0',()=>{
   console.log('VESSEL BLADE · локальний сервер · файл: '+FILE);
   const ips=lanIps();
   if(!ips.length) console.log('Мережевих інтерфейсів не знайдено — увімкни Wi-Fi або точку доступу. Поки що: http://localhost:'+PORT+'/');
-  for(const ip of ips){ console.log('Гравці (сенсори, HTTPS):  https://'+ip+':'+PORTS+'/   ← «Додатково» → «Перейти» на попередженні про сертифікат'); console.log('Спостерігачі (HTTP):       http://'+ip+':'+PORT+'/'); }
+  for(const ip of ips){ console.log('Гравці (сенсори, HTTPS):  https://'+ip+':'+PORTS+'/   ← «Додатково» → «Перейти» на попередженні про сертифікат'); console.log('Спостерігачі (HTTP):       http://'+ip+':'+PORT+'/   (говорити в голосі гри — лише з HTTPS-адреси вище: мікрофон є тільки на https)'); }
   console.log('Інтернет не потрібен. Усі пристрої — в одній Wi-Fi (або в точці доступу телефона). Зупинити: Ctrl+C');
 });
 try{ const srvS=https.createServer({key:EMB_KEY, cert:EMB_CERT}, handler);
