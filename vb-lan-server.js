@@ -10,7 +10,8 @@
    (11-29a) СПІЛЬНИЙ ТІК для інструментів і мовної моделі (телефон бійця пише один кадр на тік у blade/<кімната>/tick/<id>):
      GET /vb-lan/tick[?room=R[&id=I]]          — останній кадр (усіх кімнат / кімнати / гравця)
      GET /vb-lan/tick/history?room=R[&id=I]&n=200 — останні кадри (до 1200 на гравця ≈ хвилина на 20 Гц)
-     GET /vb-lan/tick/stream[?room=R]           — потік кадрів (SSE), щойно телефон їх надіслав */
+     GET /vb-lan/tick/stream[?room=R]           — потік кадрів (SSE), щойно телефон їх надіслав
+   (12-19a) ЗВІТИ ГРАВЦІВ: POST /vb-lan/report → тека vb-reports/ поруч із грою; GET /vb-lan/report/list · /vb-lan/report/get?id=VB-… */
 const http=require('http'), https=require('https'), fs=require('fs'), path=require('path'), os=require('os');
 const FILE=path.resolve(process.argv[2]||path.join(__dirname,'vessel-blade-3d.html'));
 const PORT=+(process.argv[3]||process.env.PORT||8080);
@@ -69,6 +70,22 @@ function handler(req,res){
     const n=Math.max(1,Math.min(TICK_MAX, +(u.searchParams.get('n')||200))); const out={}; for(const [k,L] of tickHist){ const [r,i]=k.split('/'); if(room && r!==room) continue; if(id && i!==id) continue; out[k]=L.slice(-n); } J(out); return; }
   if(u.pathname==='/vb-lan/tick/stream'){ res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive','X-Accel-Buffering':'no'}); const c={res, room:u.searchParams.get('room')||''}; tickSubs.add(c); res.write(': тік — кадри гри, щойно їх надіслано\n\n');
     const ka=setInterval(()=>{ try{ res.write(': ping\n\n'); }catch(e){} }, 15000); req.on('close',()=>{ clearInterval(ka); tickSubs.delete(c); }); return; }
+  /* (12-19a) ЗВІТИ ГРАВЦІВ: POST /vb-lan/report (тіло — JSON звіту) → файл vb-reports/<номер>.json поруч із грою + гілка blade/_rep (її читає «📥 ЗВІТИ ГРАВЦІВ» у грі);
+     GET /vb-lan/report/list — перелік, GET /vb-lan/report/get?id=VB-… — один звіт. Повтор із тим самим номером переписує той самий файл. */
+  if(u.pathname==='/vb-lan/report' && req.method==='POST'){
+    let body=''; req.on('data',d=>{ body+=d; if(body.length>2e6) req.destroy(); });
+    req.on('end',()=>{ try{ const P=JSON.parse(body||'{}'); const id=String(P.id||''); if(!/^VB-[0-9A-Z-]{6,24}$/.test(id)) throw new Error('номер звіту');
+        const day=String(P.t||new Date().toISOString()).slice(0,10).replace(/[^0-9]/g,'')||'00000000'; const p='blade/_rep/'+day+'/'+id; setAt(p, P); broadcast(p);
+        try{ const dir=path.join(path.dirname(FILE),'vb-reports'); fs.mkdirSync(dir,{recursive:true}); fs.writeFileSync(path.join(dir,id+'.json'), JSON.stringify(P,null,1)); }catch(e){ console.log(stamp(),'звіт',id,'— файл не записано:',e.message); }
+        console.log(stamp(),'ЗВІТ',id,'·',(P.dev&&(P.dev.model||P.dev.cls))||'?','·',P.cat||'',P.note?('· «'+String(P.note).slice(0,60)+'»'):'');
+        res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify({ok:1,id})); }
+      catch(e){ res.writeHead(400); res.end(String(e.message)); } });
+    return;
+  }
+  if(u.pathname==='/vb-lan/report/list' || u.pathname==='/vb-lan/report/get'){ const R=((store.blade||{})._rep)||{}; const all=[]; for(const d in R) for(const id in (R[d]||{})) all.push(R[d][id]);
+    res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
+    if(u.pathname==='/vb-lan/report/get'){ const id=u.searchParams.get('id'); res.end(JSON.stringify(all.find(x=>x&&x.id===id)||null)); return; }
+    res.end(JSON.stringify(all.filter(Boolean).sort((a,b)=>String(b.t).localeCompare(String(a.t))).map(P=>({id:P.id,t:P.t,cat:P.cat,kind:P.kind,build:P.build,dev:P.dev&&((P.dev.model||P.dev.cls)+' '+P.dev.os+'/'+P.dev.br),note:P.note||''})))); return; }
   if(u.pathname==='/vb-lan/state'){ res.writeHead(200,{'Content-Type':'application/json'}); res.end(JSON.stringify(store)); return; }
   // статика: гра + усе поруч із нею (audio/…)
   const dir=path.dirname(FILE);
